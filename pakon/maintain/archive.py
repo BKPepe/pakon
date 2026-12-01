@@ -1,7 +1,6 @@
 import sys
 import subprocess
 import time
-import datetime
 import sqlite3
 import logging
 
@@ -18,10 +17,12 @@ def parse_time(text):
     """Multiply int with time unit multiplier based on INTERVALS mapping"""
     try:
         return int(text)
-    except ValueError:
-        value, tunit = int(text[:-1]), text[-1:].upper()
-        return INTERVALS[tunit] * value
-    finally:
+    except (TypeError, ValueError):
+        pass
+    try:
+        return INTERVALS[str(text)[-1:].upper()] * int(str(text)[:-1])
+    except (KeyError, ValueError):
+        logging.warning("can't parse time specification %r, using 0", text)
         return 0
 
 
@@ -34,7 +35,7 @@ con.row_factory = sqlite3.Row
 def squash(from_details, to_details, rules):
     global con
     c = con.cursor()
-    now = int(time.mktime(datetime.datetime.utcnow().timetuple()))
+    now = int(time.time())
     start = now - rules["up_to"]
     inserted = 0
     deleted = 0
@@ -172,7 +173,6 @@ def load_archive_rules():
         logging.info(
             "no rules in configuration - using default {}".format(str(rules[0]))
         )
-    sorted(rules, key=lambda r: r["up_to"])
     return rules
 
 
@@ -223,11 +223,21 @@ def archive():
         c.execute("UPDATE traffic SET details = 0")
 
     for i in range(len(rules)):
-        squash(i, i + 1, rules[i])
-    now = int(time.mktime(datetime.datetime.utcnow().timetuple()))
+        # a skipped rule keeps its position, so the detail levels stay as they are
+        if rules[i].get("up_to", 0) > 0 and rules[i].get("window", 0) > 0:
+            squash(i, i + 1, rules[i])
+        else:
+            logging.warning(
+                "pakon.@archive_rule[%d] needs a usable up_to and window, skipping it",
+                i,
+            )
+    now = int(time.time())
 
-    archive_keep = uci_get("pakon.archive.keep", default="4w")
-    c.execute("DELETE FROM traffic WHERE start < ?", (now - parse_time(archive_keep),))
+    archive_keep = parse_time(uci_get("pakon.archive.keep", default="4w"))
+    if archive_keep > 0:
+        c.execute("DELETE FROM traffic WHERE start < ?", (now - archive_keep,))
+    else:
+        logging.warning("pakon.archive.keep is not usable, not deleting old flows")
 
     # c.execute('VACUUM')
     # performing it every time is bad - it causes the whole database file to be rewritten
