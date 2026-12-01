@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import datetime
 import time
@@ -27,18 +28,59 @@ proto_ports = {
 }
 
 
-def load_names():
+MAC_RE = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
+
+
+def load_lease_names():
+    """Names dnsmasq learned from the DHCP requests themselves.
+
+    Devices that randomize their MAC address never get a static reservation,
+    so without this most of a normal network shows up as bare MAC addresses.
+    """
+    leasefile = uci_get("dhcp.@dnsmasq[0].leasefile", default="/tmp/dhcp.leases")
     mac2name = {}
+    try:
+        with open(leasefile) as f:
+            for line in f:
+                # <expiry> <mac> <address> <name> <client id>, with the
+                # IPv6 leases carrying an IAID where IPv4 has the address
+                fields = line.split()
+                if len(fields) < 4 or fields[3] == "*":
+                    continue
+                mac = fields[1].lower()
+                if MAC_RE.match(mac):
+                    mac2name[mac] = fields[3]
+    except OSError as e:
+        print("can't read DHCP leases: %s" % e)
+    return mac2name
+
+
+def load_names():
+    # static reservations are an explicit choice, so they win over the name a
+    # device happened to ask for
+    static = {}
     for host in iter_section("dhcp", "host"):
         if not (name := host.get("name")):
             continue
+        if not isinstance(name, str):
+            # the option was given as a list, show the first name
+            name = name[0]
 
         if mac := host.get("mac"):
             if isinstance(mac, str):
                 mac = mac.split()
             for macaddr in mac:
                 if macaddr:
-                    mac2name[macaddr.lower()] = name
+                    static[macaddr.lower()] = name
+    # a client can ask for any name, so a name that belongs to a reservation
+    # is never taken from a lease
+    reserved = {name.lower() for name in static.values()}
+    mac2name = {
+        mac: name
+        for mac, name in load_lease_names().items()
+        if name.lower() not in reserved
+    }
+    mac2name.update(static)
     return mac2name
 
 
@@ -55,10 +97,11 @@ def build_filter(query, name2mac):
     where_clause = "start BETWEEN ? AND ?"
     where_parameters = [time_from, time_to]
     if "mac" in query:
-        for i in range(len(query["mac"])):
-            if query["mac"][i] in name2mac:
-                query["mac"][i] = name2mac[query["mac"][i]]
-            query["mac"][i] = query["mac"][i].lower()
+        macs = []
+        for mac in query["mac"]:
+            # a name stands for every MAC address it is assigned to
+            macs += name2mac.get(mac.lower(), [mac.lower()])
+        query["mac"] = list(dict.fromkeys(macs))
         fill = ["?" for m in query["mac"]]
         where_clause += " AND src_mac IN (" + ",".join(fill) + ")"
         where_parameters += query["mac"]
@@ -275,9 +318,10 @@ def query(query):
     except ValueError:
         con.close()
         return "[]"
-    (time_from, time_to, where_clause, where_parameters) = build_filter(
-        query, {v: k for k, v in mac2name.items()}
-    )
+    name2mac = {}
+    for mac, name in mac2name.items():
+        name2mac.setdefault(name.lower(), []).append(mac)
+    (time_from, time_to, where_clause, where_parameters) = build_filter(query, name2mac)
     aggregate = query["aggregate"] if "aggregate" in query else False
     filter = query["filter"] if "filter" in query else True
     if aggregate:
