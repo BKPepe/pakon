@@ -204,7 +204,7 @@ def archive():
     count = int(c.fetchone()[0])
     if count > hard_limit:
         logging.warning(
-            "over {} records in the archive database ({}) -> deleting",
+            "over %d records in the archive database (%d) -> deleting",
             hard_limit,
             count,
         )

@@ -471,13 +471,13 @@ def main():
                 c.close()
                 if count > hard_limit:
                     logging.warning(
-                        "over {} records in the live database ({}) -> deleting",
+                        "over %d records in the live database (%d) -> deleting",
                         hard_limit,
                         count,
                     )
                     con.execute(
                         "DELETE FROM traffic WHERE ROWID IN (SELECT ROWID FROM traffic ORDER BY ROWID DESC LIMIT -1 OFFSET ?)",
-                        hard_limit,
+                        (hard_limit,),
                     )
         except KeyboardInterrupt:
             exit_gracefully()
